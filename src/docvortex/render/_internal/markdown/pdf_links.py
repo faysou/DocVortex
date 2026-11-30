@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ....content.inline import inline_plain_text, join_inline_spans
@@ -54,7 +55,8 @@ class PdfMarkdownLinks:
 
 
 def prepare_pdf_markdown_links(document: MiddleJson) -> PdfMarkdownLinks:
-    if document.metadata.file_suffix != "pdf" or os.getenv("MINERU_LOCAL_OCR_REPAIRS") != "1":
+    evidence = document.extensions.get("local_pdf_link_evidence")
+    if document.metadata.file_suffix != "pdf" or os.getenv("MINERU_LOCAL_OCR_REPAIRS") != "1" or not isinstance(evidence, dict):
         return PdfMarkdownLinks(document, set(), {})
 
     anchors = {(block.anchor or "").strip() for block in iter_document_anchor_blocks(document)}
@@ -66,7 +68,12 @@ def prepare_pdf_markdown_links(document: MiddleJson) -> PdfMarkdownLinks:
     pages: list[PageInfo] = []
     for page in document.pages:
         page_notes = notes.get(page.page_idx, {})
-        blocks = [_link_block(block, page_notes, references, cited, page.page_idx, anchors) for block in page.blocks]
+        blocks = [
+            _link_block(
+                block, page_notes, references, cited, page.page_idx, anchors, evidence.get(f"{page.page_idx}:{block.index}")
+            )
+            for block in page.blocks
+        ]
         linked_notes = {id(note.block): note for note in page_notes.values() if note.target}
         rendered_blocks: list[PageBlock] = []
         for original, block in zip(page.blocks, blocks, strict=True):
@@ -167,41 +174,72 @@ def _superscript_label(span: InlineSpan) -> str | None:
 
 
 def _link_block(
-    block: PageBlock, notes: dict[str, _Footnote], references: dict[str, str], cited: set[str], page_idx: int, anchors: set[str]
+    block: PageBlock,
+    notes: dict[str, _Footnote],
+    references: dict[str, str],
+    cited: set[str],
+    page_idx: int,
+    anchors: set[str],
+    evidence: object,
 ) -> PageBlock:
-    if isinstance(block, ListBlock):
-        children = [_link_block(item, notes, references, cited, page_idx, anchors) for item in block.content]
-        return block if children == block.content else block.model_copy(update={"content": children})
-    if not isinstance(block, (TextBlock, TitleBlockBase)):
+    if not isinstance(block, (TextBlock, TitleBlockBase)) or not isinstance(evidence, dict):
         return block
 
+    footnotes = _evidence_counts(evidence.get("footnotes"))
+    citations = _evidence_counts(evidence.get("citations"))
+    matches = [_link_spans(span, previous, notes) for span, previous in zip(block.content, [None, *block.content])]
+    note_matches = Counter(label for labels, _ in matches for label in labels)
+    citation_matches = Counter(label for _, labels in matches for label in labels)
+    confirmed_notes = {label for label in footnotes if note_matches[label] == footnotes[label]}
+    confirmed_citations = {
+        label: target
+        for label, target in references.items()
+        if citations[label] and citation_matches[label] == citations[label]
+    }
     content: list[InlineSpan] = []
-    for index, span in enumerate(block.content):
-        label = _superscript_label(span)
-        if label and index and _ends_with_punctuation(block.content[index - 1]):
-            if label in notes:
-                content.append(_footnote_link(notes[label], page_idx, anchors))
-            elif index == len(block.content) - 1 and (combined := _split_footnote_labels(label, notes)):
-                content.extend(_footnote_link(notes[item], page_idx, anchors) for item in combined)
-            else:
-                content.append(span)
-        elif references and (
-            isinstance(span, TextSpan)
-            or isinstance(span, EquationInlineSpan)
-            and index > 0
-            and _follows_prose(block.content[index - 1])
-        ):
-            content.extend(_link_citations(span, references, cited))
+    for index, (span, (note_labels, citation_labels)) in enumerate(zip(block.content, matches, strict=True)):
+        if note_labels and all(label in confirmed_notes for label in note_labels):
+            content.extend(_footnote_link(notes[label], page_idx, anchors) for label in note_labels)
+        elif citation_labels and isinstance(span, (TextSpan, EquationInlineSpan)):
+            previous = block.content[index - 1] if index else None
+            content.extend(_link_citations(span, previous, confirmed_citations, cited))
         else:
             content.append(span)
     return block if content == block.content else block.model_copy(update={"content": content})
 
 
-def _ends_with_punctuation(span: InlineSpan) -> bool:
+def _evidence_counts(value: object) -> Counter[str]:
+    return Counter(label for label in value if isinstance(label, str)) if isinstance(value, list) else Counter()
+
+
+def _link_spans(
+    span: InlineSpan, previous: InlineSpan | None, notes: dict[str, _Footnote]
+) -> tuple[tuple[str, ...], list[str]]:
+    label = _superscript_label(span)
+    if label and _ends_with_punctuation(previous):
+        if label in notes:
+            return (label,), []
+        if combined := _split_footnote_labels(label, notes):
+            return combined, []
+    if isinstance(span, TextSpan) or (
+        isinstance(span, EquationInlineSpan) and _follows_prose(previous) and _CITATION.fullmatch(span.content.strip())
+    ):
+        return (), [number for match in _citation_groups(span.content, previous) for number in _NUMBER.findall(match[0])]
+    return (), []
+
+
+def _citation_groups(text: str, previous: InlineSpan | None) -> Iterator[re.Match[str]]:
+    prefix = inline_plain_text([previous])[-1:] if previous is not None else ""
+    for match in _CITATION.finditer(text):
+        if match.start() or not (prefix.isalnum() or prefix in {"_", "[", "\\"}):
+            yield match
+
+
+def _ends_with_punctuation(span: InlineSpan | None) -> bool:
     return isinstance(span, TextSpan) and span.content.rstrip().endswith((":", ".", "!", "?"))
 
 
-def _follows_prose(span: InlineSpan) -> bool:
+def _follows_prose(span: InlineSpan | None) -> bool:
     if not isinstance(span, TextSpan) or span.content == span.content.rstrip():
         return False
     before = span.content.rstrip()
@@ -225,14 +263,14 @@ def _footnote_link(note: _Footnote, page_idx: int, anchors: set[str]) -> Hyperli
     return _inline_link(note.label, note.target)
 
 
-def _link_citations(span: TextSpan | EquationInlineSpan, references: dict[str, str], cited: set[str]) -> list[InlineSpan]:
-    if isinstance(span, EquationInlineSpan) and not _CITATION.fullmatch(span.content.strip()):
-        return [span]
+def _link_citations(
+    span: TextSpan | EquationInlineSpan, previous: InlineSpan | None, references: dict[str, str], cited: set[str]
+) -> list[InlineSpan]:
     text = span.content
     styles = span.styles if isinstance(span, TextSpan) else []
     linked: list[InlineSpan] = []
     cursor = 0
-    for match in _CITATION.finditer(text):
+    for match in _citation_groups(text, previous):
         numbers = list(_NUMBER.finditer(text, match.start(), match.end()))
         if not all(number[0] in references for number in numbers):
             continue

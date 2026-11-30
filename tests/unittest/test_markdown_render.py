@@ -246,6 +246,7 @@ def test_pdf_markdown_links_ocr_footnotes_and_preserves_equations(monkeypatch: p
         ),
         file_suffix="pdf",
     )
+    middle.extensions["local_pdf_link_evidence"] = {"0:0": {"footnotes": ["8", "9"]}, "1:0": {"footnotes": ["8"]}}
     before = middle.to_json()
 
     assert render_markdown(middle) == (
@@ -271,7 +272,9 @@ def test_pdf_markdown_links_citation_groups_to_unique_bibliography_entries(monke
                     {"type": "equation_inline", "content": "[1, 2]"},
                     {"type": "text", "content": " and [3]. Keep a[1] and b"},
                     {"type": "equation_inline", "content": "[2]"},
-                    {"type": "text", "content": ". Compare [4] and incomplete [1, 5]. Set x = "},
+                    {"type": "text", "content": " or "},
+                    {"type": "text", "content": "c", "styles": ["bold"]},
+                    {"type": "text", "content": "[3]. Compare [4] and incomplete [5, 6]. Set x = "},
                     {"type": "equation_inline", "content": "[1, 2]"},
                 ],
             ),
@@ -283,18 +286,27 @@ def test_pdf_markdown_links_citation_groups_to_unique_bibliography_entries(monke
         ),
         file_suffix="pdf",
     )
+    middle.extensions["local_pdf_link_evidence"] = {"0:0": {"citations": ["1", "2", "3"]}}
 
     assert render_markdown(middle) == (
-        "See [[1](#ref-1), [2](#ref-2)] and [[3](#ref-3)]. Keep a[1] and b$[2]$. "
-        "Compare [4] and incomplete [1, 5]. Set x = $[1, 2]$\n\n"
+        "See [[1](#ref-1), [2](#ref-2)] and [[3](#ref-3)]. Keep a[1] and b$[2]$ or **c**[3]. "
+        "Compare [4] and incomplete [5, 6]. Set x = $[1, 2]$\n\n"
         '<a id="ref-1"></a>\n[1] First work.\n\n<a id="ref-2"></a>[2] Second work.\n'
         '<a id="ref-3"></a>[3] Third work.\n[4] Ambiguous.\n[4] Duplicate.'
     )
 
     monkeypatch.delenv("MINERU_LOCAL_OCR_REPAIRS")
     assert render_markdown(middle) == (
-        "See $[1, 2]$ and [3]. Keep a[1] and b$[2]$. Compare [4] and incomplete [1, 5]. Set x = $[1, 2]$\n\n"
+        "See $[1, 2]$ and [3]. Keep a[1] and b$[2]$ or **c**[3]. Compare [4] and incomplete [5, 6]. Set x = $[1, 2]$\n\n"
         "[1] First work.\n\n[2] Second work.\n[3] Third work.\n[4] Ambiguous.\n[4] Duplicate."
+    )
+
+    monkeypatch.setenv("MINERU_LOCAL_OCR_REPAIRS", "1")
+    middle.extensions["local_pdf_link_evidence"] = {"0:0": {"citations": ["3"]}}
+    assert render_markdown(middle) == (
+        "See $[1, 2]$ and [[3](#ref-3)]. Keep a[1] and b$[2]$ or **c**[3]. "
+        "Compare [4] and incomplete [5, 6]. Set x = $[1, 2]$\n\n"
+        '[1] First work.\n\n[2] Second work.\n<a id="ref-3"></a>[3] Third work.\n[4] Ambiguous.\n[4] Duplicate.'
     )
 
 
