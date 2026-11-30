@@ -198,7 +198,8 @@ def test_page_footnote_does_not_interrupt_continued_text_rendering() -> None:
     )
 
 
-def test_pdf_markdown_links_ocr_footnotes_and_preserves_equations() -> None:
+def test_pdf_markdown_links_ocr_footnotes_and_preserves_equations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINERU_LOCAL_OCR_REPAIRS", "1")
     bbox = (0.1, 0.1, 0.9, 0.3)
     middle = _middle(
         _page(
@@ -234,7 +235,9 @@ def test_pdf_markdown_links_ocr_footnotes_and_preserves_equations() -> None:
                 index=0,
                 bbox=bbox,
                 content=[
-                    {"type": "text", "content": "Another example."},
+                    {"type": "text", "content": "For x"},
+                    {"type": "text", "content": "8", "styles": ["superscript"]},
+                    {"type": "text", "content": ", consider another example."},
                     {"type": "text", "content": "8", "styles": ["superscript"]},
                 ],
             ),
@@ -248,12 +251,13 @@ def test_pdf_markdown_links_ocr_footnotes_and_preserves_equations() -> None:
     assert render_markdown(middle) == (
         "The formula $x^{89}$ has two explanations:[^note-1-8][^note-1-9]\n\n"
         "[^note-1-8]: First note.\n\n[^note-1-9]: Next note begins on the preceding page.\n\n"
-        "Another example.[^note-2-8]\n\n[^note-2-8]: Reused label."
+        "For x<sup>8</sup>, consider another example.[^note-2-8]\n\n[^note-2-8]: Reused label."
     )
     assert middle.to_json() == before
 
 
-def test_pdf_markdown_links_citation_groups_to_unique_bibliography_entries() -> None:
+def test_pdf_markdown_links_citation_groups_to_unique_bibliography_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINERU_LOCAL_OCR_REPAIRS", "1")
     bbox = (0.1, 0.1, 0.9, 0.3)
     middle = _middle(
         _page(
@@ -265,7 +269,9 @@ def test_pdf_markdown_links_citation_groups_to_unique_bibliography_entries() -> 
                 content=[
                     {"type": "text", "content": "See "},
                     {"type": "equation_inline", "content": "[1, 2]"},
-                    {"type": "text", "content": " and [3]. Compare [4] and incomplete [1, 5]. Set x = "},
+                    {"type": "text", "content": " and [3]. Keep a[1] and b"},
+                    {"type": "equation_inline", "content": "[2]"},
+                    {"type": "text", "content": ". Compare [4] and incomplete [1, 5]. Set x = "},
                     {"type": "equation_inline", "content": "[1, 2]"},
                 ],
             ),
@@ -279,9 +285,16 @@ def test_pdf_markdown_links_citation_groups_to_unique_bibliography_entries() -> 
     )
 
     assert render_markdown(middle) == (
-        "See [[1](#ref-1), [2](#ref-2)] and [[3](#ref-3)]. Compare [4] and incomplete [1, 5]. Set x = $[1, 2]$\n\n"
+        "See [[1](#ref-1), [2](#ref-2)] and [[3](#ref-3)]. Keep a[1] and b$[2]$. "
+        "Compare [4] and incomplete [1, 5]. Set x = $[1, 2]$\n\n"
         '<a id="ref-1"></a>\n[1] First work.\n\n<a id="ref-2"></a>[2] Second work.\n'
         '<a id="ref-3"></a>[3] Third work.\n[4] Ambiguous.\n[4] Duplicate.'
+    )
+
+    monkeypatch.delenv("MINERU_LOCAL_OCR_REPAIRS")
+    assert render_markdown(middle) == (
+        "See $[1, 2]$ and [3]. Keep a[1] and b$[2]$. Compare [4] and incomplete [1, 5]. Set x = $[1, 2]$\n\n"
+        "[1] First work.\n\n[2] Second work.\n[3] Third work.\n[4] Ambiguous.\n[4] Duplicate."
     )
 
 

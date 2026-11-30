@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ _NOTE_SYMBOLS = {
     r"\ddagger": "double-dagger",
 }
 _REFERENCE_PREFIX = re.compile(r"^\s*\[([0-9]+)\]\s+")
-_CITATION = re.compile(r"(?<![\[\\])\[[0-9]+(?:\s*,\s*[0-9]+)*\](?![\[(])")
+_CITATION = re.compile(r"(?<![\w\[\\])\[[0-9]+(?:\s*,\s*[0-9]+)*\](?![\[(])")
 _NUMBER = re.compile(r"[0-9]+")
 
 
@@ -53,7 +54,7 @@ class PdfMarkdownLinks:
 
 
 def prepare_pdf_markdown_links(document: MiddleJson) -> PdfMarkdownLinks:
-    if document.metadata.file_suffix != "pdf":
+    if document.metadata.file_suffix != "pdf" or os.getenv("MINERU_LOCAL_OCR_REPAIRS") != "1":
         return PdfMarkdownLinks(document, set(), {})
 
     anchors = {(block.anchor or "").strip() for block in iter_document_anchor_blocks(document)}
@@ -177,10 +178,10 @@ def _link_block(
     content: list[InlineSpan] = []
     for index, span in enumerate(block.content):
         label = _superscript_label(span)
-        if label and label in notes:
-            content.append(_footnote_link(notes[label], page_idx, anchors))
-        elif label and index == len(block.content) - 1 and index and _ends_with_punctuation(block.content[index - 1]):
-            if combined := _split_footnote_labels(label, notes):
+        if label and index and _ends_with_punctuation(block.content[index - 1]):
+            if label in notes:
+                content.append(_footnote_link(notes[label], page_idx, anchors))
+            elif index == len(block.content) - 1 and (combined := _split_footnote_labels(label, notes)):
                 content.extend(_footnote_link(notes[item], page_idx, anchors) for item in combined)
             else:
                 content.append(span)
@@ -201,7 +202,7 @@ def _ends_with_punctuation(span: InlineSpan) -> bool:
 
 
 def _follows_prose(span: InlineSpan) -> bool:
-    if not isinstance(span, TextSpan):
+    if not isinstance(span, TextSpan) or span.content == span.content.rstrip():
         return False
     before = span.content.rstrip()
     return bool(before and (before[-1].isalpha() or before[-1] in ")\"'”’"))
